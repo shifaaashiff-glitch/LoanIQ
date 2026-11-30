@@ -1,0 +1,2825 @@
+﻿LOAN APPROVAL PROJECT - COMPLETE REVIEW
+
+
+========================================
+FILE: baseline_model.py
+========================================
+import pandas as pd
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    roc_auc_score
+)
+
+from xgboost import XGBClassifier
+
+
+# ==========================================
+# 1. LOAD DATASET
+# ==========================================
+
+data = pd.read_csv("dataset/train_u6lujuX_CVtuZ9i.csv")
+
+print("Original dataset shape:", data.shape)
+
+
+# ==========================================
+# 2. REMOVE ID AND SEPARATE TARGET
+# ==========================================
+
+data = data.drop(columns=["Loan_ID"])
+
+data = data.dropna(subset=["Loan_Status"])
+
+X = data.drop(columns=["Loan_Status"]).copy()
+
+y = data["Loan_Status"].map({
+    "N": 0,
+    "Y": 1
+})
+
+# ==========================================
+# 3. FEATURE ENGINEERING
+# ==========================================
+
+# Total income of applicant and coapplicant
+X["TotalIncome"] = (
+    X["ApplicantIncome"] + X["CoapplicantIncome"]
+)
+
+# Loan amount relative to total income
+X["LoanToIncomeRatio"] = (
+    X["LoanAmount"] / X["TotalIncome"].replace(0, float("nan"))
+)
+
+# Convert dependents into a numerical value
+dependents_numeric = (
+    X["Dependents"]
+    .replace("3+", "3")
+)
+
+dependents_numeric = pd.to_numeric(
+    dependents_numeric,
+    errors="coerce"
+)
+
+# Income relative to the number of dependents
+X["IncomePerDependent"] = (
+    X["TotalIncome"] / (dependents_numeric + 1)
+)
+
+# Loan burden category based on the loan-to-income ratio
+X["LoanBurdenCategory"] = pd.cut(
+    X["LoanToIncomeRatio"],
+    bins=[-float("inf"), 0.2, 0.5, float("inf")],
+    labels=["Low", "Medium", "High"]
+)
+
+print("\nNew features added:")
+print([
+    "TotalIncome",
+    "LoanToIncomeRatio",
+    "IncomePerDependent",
+    "LoanBurdenCategory"
+])
+
+print("\nUpdated dataset shape:", X.shape)
+
+
+# ==========================================
+# 3. IDENTIFY COLUMN TYPES
+# ==========================================
+
+categorical_columns = [
+    "Gender",
+    "Married",
+    "Dependents",
+    "Education",
+    "Self_Employed",
+    "Property_Area",
+    "LoanBurdenCategory"
+]
+
+numerical_columns = [
+    "ApplicantIncome",
+    "CoapplicantIncome",
+    "LoanAmount",
+    "Loan_Amount_Term",
+    "Credit_History",
+    "TotalIncome",
+    "LoanToIncomeRatio",
+    "IncomePerDependent"
+]
+
+# ==========================================
+# 4. PREPROCESSING
+# ==========================================
+
+categorical_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="most_frequent")),
+    ("encoder", OneHotEncoder(handle_unknown="ignore"))
+])
+
+numerical_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="median"))
+])
+
+preprocessor = ColumnTransformer([
+    ("categorical", categorical_pipeline, categorical_columns),
+    ("numerical", numerical_pipeline, numerical_columns)
+])
+
+
+# ==========================================
+# 5. TRAIN-TEST SPLIT
+# ==========================================
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.20,
+    random_state=42,
+    stratify=y
+)
+
+print("Training records:", len(X_train))
+print("Testing records:", len(X_test))
+
+
+# ==========================================
+# 6. RANDOM FOREST
+# ==========================================
+
+rf_model = Pipeline([
+    ("preprocessing", preprocessor),
+    ("model", RandomForestClassifier(
+        n_estimators=100,
+        random_state=42,
+        class_weight=None
+    ))
+])
+
+
+# ==========================================
+# 7. XGBOOST
+# ==========================================
+
+xgb_model = Pipeline([
+    ("preprocessing", preprocessor),
+    ("model", XGBClassifier(
+        n_estimators=100,
+        max_depth=4,
+        learning_rate=0.1,
+        random_state=42,
+        eval_metric="logloss",
+        n_jobs=1
+    ))
+])
+
+
+# ==========================================
+# 8. SOFT-VOTING ENSEMBLE
+# ==========================================
+
+ensemble_model = VotingClassifier(
+    estimators=[
+        ("random_forest", rf_model),
+        ("xgboost", xgb_model)
+    ],
+    voting="soft"
+)
+
+
+# ==========================================
+# 9. TRAIN AND EVALUATE MODELS
+# ==========================================
+
+models = {
+    "Random Forest": rf_model,
+    "XGBoost": xgb_model,
+    "Soft Voting Ensemble": ensemble_model
+}
+
+results = []
+
+for name, model in models.items():
+
+    print("\n" + "=" * 45)
+    print(name)
+    print("=" * 45)
+
+    model.fit(X_train, y_train)
+
+    predictions = model.predict(X_test)
+    probabilities = model.predict_proba(X_test)[:, 1]
+
+    accuracy = accuracy_score(y_test, predictions)
+    auc = roc_auc_score(y_test, probabilities)
+
+    print(f"Accuracy: {accuracy * 100:.2f}%")
+    print(f"ROC-AUC: {auc:.4f}")
+
+    print("\nClassification Report:")
+    print(
+        classification_report(
+            y_test,
+            predictions,
+            labels=[0, 1],
+            target_names=["Rejected", "Approved"],
+            zero_division=0
+        )
+    )
+
+    print("Confusion Matrix:")
+    print(
+        confusion_matrix(
+            y_test,
+            predictions,
+            labels=[0, 1]
+        )
+    )
+
+    results.append({
+        "Model": name,
+        "Accuracy (%)": round(accuracy * 100, 2),
+        "ROC-AUC": round(auc, 4)
+    })
+
+
+# ==========================================
+# 10. COMPARE BASELINE MODELS
+# ==========================================
+
+results_df = pd.DataFrame(results)
+
+print("\n" + "=" * 45)
+print("BASELINE MODEL COMPARISON")
+print("=" * 45)
+
+print(results_df.to_string(index=False))
+
+results_df.to_csv("baseline_results.csv", index=False)
+
+print("\nResults saved to baseline_results.csv")
+
+
+========================================
+FILE: augmentation_model.py
+========================================
+import pandas as pd
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    roc_auc_score
+)
+
+from imblearn.over_sampling import SMOTENC
+from xgboost import XGBClassifier
+
+
+# ==========================================
+# 1. LOAD DATASET
+# ==========================================
+
+data = pd.read_csv("dataset/train_u6lujuX_CVtuZ9i.csv")
+
+data = data.drop(columns=["Loan_ID"])
+data = data.dropna(subset=["Loan_Status"])
+
+X = data.drop(columns=["Loan_Status"]).copy()
+
+y = data["Loan_Status"].map({
+    "N": 0,
+    "Y": 1
+})
+
+print("Original dataset shape:", data.shape)
+
+
+# ==========================================
+# 2. FEATURE ENGINEERING
+# ==========================================
+
+X["TotalIncome"] = (
+    X["ApplicantIncome"] + X["CoapplicantIncome"]
+)
+
+X["LoanToIncomeRatio"] = (
+    X["LoanAmount"] /
+    X["TotalIncome"].replace(0, float("nan"))
+)
+
+dependents_numeric = pd.to_numeric(
+    X["Dependents"].replace("3+", "3"),
+    errors="coerce"
+)
+
+X["IncomePerDependent"] = (
+    X["TotalIncome"] / (dependents_numeric + 1)
+)
+
+X["LoanBurdenCategory"] = pd.cut(
+    X["LoanToIncomeRatio"],
+    bins=[-float("inf"), 0.2, 0.5, float("inf")],
+    labels=["Low", "Medium", "High"]
+)
+
+# Normalize the Dependents column
+X["Dependents"] = X["Dependents"].replace("3+", "3")
+
+
+# ==========================================
+# 3. DEFINE COLUMN TYPES
+# ==========================================
+
+categorical_columns = [
+    "Gender",
+    "Married",
+    "Dependents",
+    "Education",
+    "Self_Employed",
+    "Property_Area",
+    "LoanBurdenCategory"
+]
+
+numerical_columns = [
+    "ApplicantIncome",
+    "CoapplicantIncome",
+    "LoanAmount",
+    "Loan_Amount_Term",
+    "Credit_History",
+    "TotalIncome",
+    "LoanToIncomeRatio",
+    "IncomePerDependent"
+]
+
+
+# ==========================================
+# 4. SPLIT ORIGINAL DATA
+# ==========================================
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.20,
+    random_state=42,
+    stratify=y
+)
+
+print("\nTraining records before augmentation:", len(X_train))
+print("Testing records:", len(X_test))
+
+print("\nTraining class distribution before augmentation:")
+print(y_train.value_counts().sort_index())
+
+
+# ==========================================
+# 5. IMPUTE MISSING VALUES
+# ==========================================
+
+categorical_imputer = SimpleImputer(strategy="most_frequent")
+numerical_imputer = SimpleImputer(strategy="median")
+
+X_train = X_train.copy()
+X_test = X_test.copy()
+
+X_train[categorical_columns] = categorical_imputer.fit_transform(
+    X_train[categorical_columns]
+)
+
+X_test[categorical_columns] = categorical_imputer.transform(
+    X_test[categorical_columns]
+)
+
+X_train[numerical_columns] = numerical_imputer.fit_transform(
+    X_train[numerical_columns]
+)
+
+X_test[numerical_columns] = numerical_imputer.transform(
+    X_test[numerical_columns]
+)
+
+
+# ==========================================
+# 6. APPLY SMOTENC TO TRAINING DATA ONLY
+# ==========================================
+
+# SMOTENC requires categorical columns to be identified
+# by their column positions.
+
+categorical_indices = [
+    X_train.columns.get_loc(column)
+    for column in categorical_columns
+]
+
+sampler = SMOTENC(
+    categorical_features=categorical_indices,
+    random_state=42,
+    k_neighbors=3
+)
+
+X_train_augmented, y_train_augmented = sampler.fit_resample(
+    X_train,
+    y_train
+)
+
+print("\nTraining records after augmentation:", len(X_train_augmented))
+
+print("\nTraining class distribution after augmentation:")
+print(pd.Series(y_train_augmented).value_counts().sort_index())
+
+
+# ==========================================
+# 7. ENCODE CATEGORICAL FEATURES
+# ==========================================
+
+preprocessor = ColumnTransformer([
+    (
+        "categorical",
+        OneHotEncoder(handle_unknown="ignore"),
+        categorical_columns
+    ),
+    (
+        "numerical",
+        "passthrough",
+        numerical_columns
+    )
+])
+
+
+# ==========================================
+# 8. DEFINE MODELS
+# ==========================================
+
+rf_model = Pipeline([
+    ("preprocessing", preprocessor),
+    (
+        "model",
+        RandomForestClassifier(
+            n_estimators=100,
+            random_state=42
+        )
+    )
+])
+
+xgb_model = Pipeline([
+    ("preprocessing", preprocessor),
+    (
+        "model",
+        XGBClassifier(
+            n_estimators=100,
+            max_depth=4,
+            learning_rate=0.1,
+            random_state=42,
+            eval_metric="logloss",
+            n_jobs=1
+        )
+    )
+])
+
+ensemble_model = VotingClassifier(
+    estimators=[
+        ("random_forest", rf_model),
+        ("xgboost", xgb_model)
+    ],
+    voting="soft"
+)
+
+
+# ==========================================
+# 9. TRAIN AND EVALUATE MODELS
+# ==========================================
+
+models = {
+    "Augmented Random Forest": rf_model,
+    "Augmented XGBoost": xgb_model,
+    "Augmented Soft Voting Ensemble": ensemble_model
+}
+
+results = []
+
+for name, model in models.items():
+
+    print("\n" + "=" * 50)
+    print(name)
+    print("=" * 50)
+
+    model.fit(X_train_augmented, y_train_augmented)
+
+    predictions = model.predict(X_test)
+    probabilities = model.predict_proba(X_test)[:, 1]
+
+    accuracy = accuracy_score(y_test, predictions)
+    auc = roc_auc_score(y_test, probabilities)
+
+    print(f"Accuracy: {accuracy * 100:.2f}%")
+    print(f"ROC-AUC: {auc:.4f}")
+
+    print("\nClassification Report:")
+
+    print(
+        classification_report(
+            y_test,
+            predictions,
+            labels=[0, 1],
+            target_names=["Rejected", "Approved"],
+            zero_division=0
+        )
+    )
+
+    print("Confusion Matrix:")
+
+    print(
+        confusion_matrix(
+            y_test,
+            predictions,
+            labels=[0, 1]
+        )
+    )
+
+    results.append({
+        "Model": name,
+        "Accuracy (%)": round(accuracy * 100, 2),
+        "ROC-AUC": round(auc, 4)
+    })
+
+
+# ==========================================
+# 10. SAVE RESULTS
+# ==========================================
+
+results_df = pd.DataFrame(results)
+
+print("\n" + "=" * 50)
+print("DATA AUGMENTATION EXPERIMENT RESULTS")
+print("=" * 50)
+
+print(results_df.to_string(index=False))
+
+results_df.to_csv(
+    "augmentation_results.csv",
+    index=False
+)
+
+print("\nResults saved to augmentation_results.csv")
+
+
+========================================
+FILE: feature_weighting.py
+========================================
+import pandas as pd
+import numpy as np
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, roc_auc_score, recall_score
+
+DATA_PATH = "dataset/train_u6lujuX_CVtuZ9i.csv"
+RANDOM_STATE = 42
+
+
+def main():
+    data = pd.read_csv(DATA_PATH)
+    data = data.drop(columns=["Loan_ID"], errors="ignore")
+    data = data.dropna(subset=["Loan_Status"])
+
+    X = data.drop(columns=["Loan_Status"])
+    y = data["Loan_Status"].map({"N": 0, "Y": 1})
+
+    X["Dependents"] = X["Dependents"].replace("3+", "3")
+
+    categorical = [
+        "Gender", "Married", "Dependents",
+        "Education", "Self_Employed", "Property_Area"
+    ]
+
+    numerical = [
+        "ApplicantIncome", "CoapplicantIncome",
+        "LoanAmount", "Loan_Amount_Term", "Credit_History"
+    ]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y,
+        test_size=0.2,
+        random_state=RANDOM_STATE,
+        stratify=y
+    )
+
+    def build_model(weight_credit_history=False):
+        preprocessor = ColumnTransformer([
+            ("categorical", Pipeline([
+                ("imputer", SimpleImputer(strategy="most_frequent")),
+                ("encoder", OneHotEncoder(handle_unknown="ignore"))
+            ]), categorical),
+
+            ("numerical", Pipeline([
+                ("imputer", SimpleImputer(strategy="median")),
+                ("scaler", StandardScaler())
+            ]), numerical)
+        ])
+
+        model = Pipeline([
+            ("preprocessor", preprocessor),
+            ("classifier", LogisticRegression(max_iter=2000))
+        ])
+
+        return model
+
+    # Model 1: Ordinary Logistic Regression
+    baseline = build_model()
+    baseline.fit(X_train, y_train)
+
+    baseline_probs = baseline.predict_proba(X_test)[:, 1]
+    baseline_preds = (baseline_probs >= 0.5).astype(int)
+
+    # Model 2: Explicitly increase Credit_History's influence
+    weighted = build_model()
+    weighted.fit(X_train, y_train)
+
+    feature_names = weighted.named_steps[
+        "preprocessor"
+    ].get_feature_names_out()
+
+    classifier = weighted.named_steps["classifier"]
+
+    credit_index = next(
+        i for i, name in enumerate(feature_names)
+        if name.endswith("__Credit_History")
+    )
+
+    # Increase the learned Credit_History coefficient by 50%.
+    # This is an experimental intervention, not a learned optimum.
+    classifier.coef_[0, credit_index] *= 1.5
+
+    weighted_probs = weighted.predict_proba(X_test)[:, 1]
+    weighted_preds = (weighted_probs >= 0.5).astype(int)
+
+    results = pd.DataFrame([
+        {
+            "Experiment": "Ordinary Logistic Regression",
+            "Accuracy": round(
+                accuracy_score(y_test, baseline_preds) * 100, 2
+            ),
+            "ROC_AUC": round(
+                roc_auc_score(y_test, baseline_probs), 4
+            ),
+            "Rejected_Recall": round(
+                recall_score(y_test, baseline_preds, pos_label=0) * 100,
+                2
+            )
+        },
+        {
+            "Experiment": "Credit History Weight x1.5",
+            "Accuracy": round(
+                accuracy_score(y_test, weighted_preds) * 100, 2
+            ),
+            "ROC_AUC": round(
+                roc_auc_score(y_test, weighted_probs), 4
+            ),
+            "Rejected_Recall": round(
+                recall_score(y_test, weighted_preds, pos_label=0) * 100,
+                2
+            )
+        }
+    ])
+
+    print("\nFeature Weighting Comparison:")
+    print(results.to_string(index=False))
+
+    results.to_csv("feature_weighting_results.csv", index=False)
+    print("\nSaved to feature_weighting_results.csv")
+
+
+if __name__ == "__main__":
+    main()
+
+
+========================================
+FILE: weighted_ensemble.py
+========================================
+import pandas as pd
+import numpy as np
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    roc_auc_score
+)
+
+from xgboost import XGBClassifier
+
+
+# ==========================================
+# 1. LOAD DATASET
+# ==========================================
+
+data = pd.read_csv("dataset/train_u6lujuX_CVtuZ9i.csv")
+
+data = data.drop(columns=["Loan_ID"])
+data = data.dropna(subset=["Loan_Status"])
+
+X = data.drop(columns=["Loan_Status"]).copy()
+
+y = data["Loan_Status"].map({
+    "N": 0,
+    "Y": 1
+})
+
+
+# ==========================================
+# 2. FEATURE ENGINEERING
+# ==========================================
+
+X["TotalIncome"] = (
+    X["ApplicantIncome"] + X["CoapplicantIncome"]
+)
+
+X["LoanToIncomeRatio"] = (
+    X["LoanAmount"] /
+    X["TotalIncome"].replace(0, np.nan)
+)
+
+dependents_numeric = pd.to_numeric(
+    X["Dependents"].replace("3+", "3"),
+    errors="coerce"
+)
+
+X["IncomePerDependent"] = (
+    X["TotalIncome"] / (dependents_numeric + 1)
+)
+
+X["LoanBurdenCategory"] = pd.cut(
+    X["LoanToIncomeRatio"],
+    bins=[-np.inf, 0.2, 0.5, np.inf],
+    labels=["Low", "Medium", "High"]
+)
+
+X["Dependents"] = X["Dependents"].replace("3+", "3")
+
+
+# ==========================================
+# 3. DEFINE COLUMN TYPES
+# ==========================================
+
+categorical_columns = [
+    "Gender",
+    "Married",
+    "Dependents",
+    "Education",
+    "Self_Employed",
+    "Property_Area",
+    "LoanBurdenCategory"
+]
+
+numerical_columns = [
+    "ApplicantIncome",
+    "CoapplicantIncome",
+    "LoanAmount",
+    "Loan_Amount_Term",
+    "Credit_History",
+    "TotalIncome",
+    "LoanToIncomeRatio",
+    "IncomePerDependent"
+]
+
+
+# ==========================================
+# 4. TRAIN / VALIDATION / TEST SPLIT
+# ==========================================
+
+X_development, X_test, y_development, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.20,
+    random_state=42,
+    stratify=y
+)
+
+X_train, X_validation, y_train, y_validation = train_test_split(
+    X_development,
+    y_development,
+    test_size=0.25,
+    random_state=42,
+    stratify=y_development
+)
+
+print("Training records:", len(X_train))
+print("Validation records:", len(X_validation))
+print("Testing records:", len(X_test))
+
+
+# ==========================================
+# 5. PREPROCESSING
+# ==========================================
+
+categorical_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="most_frequent")),
+    ("encoder", OneHotEncoder(handle_unknown="ignore"))
+])
+
+numerical_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="median"))
+])
+
+preprocessor = ColumnTransformer([
+    ("categorical", categorical_pipeline, categorical_columns),
+    ("numerical", numerical_pipeline, numerical_columns)
+])
+
+
+# ==========================================
+# 6. DEFINE BASE MODELS
+# ==========================================
+
+rf_model = Pipeline([
+    ("preprocessing", preprocessor),
+    ("model", RandomForestClassifier(
+        n_estimators=100,
+        random_state=42
+    ))
+])
+
+xgb_model = Pipeline([
+    ("preprocessing", preprocessor),
+    ("model", XGBClassifier(
+        n_estimators=100,
+        max_depth=4,
+        learning_rate=0.1,
+        random_state=42,
+        eval_metric="logloss",
+        n_jobs=1
+    ))
+])
+
+
+# ==========================================
+# 7. TRAIN MODELS
+# ==========================================
+
+print("\nTraining Random Forest...")
+rf_model.fit(X_train, y_train)
+
+print("Training XGBoost...")
+xgb_model.fit(X_train, y_train)
+
+
+# ==========================================
+# 8. GET VALIDATION PROBABILITIES
+# ==========================================
+
+rf_validation_prob = rf_model.predict_proba(
+    X_validation
+)[:, 1]
+
+xgb_validation_prob = xgb_model.predict_proba(
+    X_validation
+)[:, 1]
+
+
+# ==========================================
+# 9. SELECT WEIGHTS USING VALIDATION DATA
+# ==========================================
+
+weight_combinations = [
+    (0.50, 0.50),
+    (0.60, 0.40),
+    (0.70, 0.30),
+    (0.40, 0.60)
+]
+
+weight_results = []
+
+for rf_weight, xgb_weight in weight_combinations:
+
+    combined_prob = (
+        rf_weight * rf_validation_prob
+        + xgb_weight * xgb_validation_prob
+    )
+
+    validation_predictions = (
+        combined_prob >= 0.5
+    ).astype(int)
+
+    accuracy = accuracy_score(
+        y_validation,
+        validation_predictions
+    )
+
+    auc = roc_auc_score(
+        y_validation,
+        combined_prob
+    )
+
+    weight_results.append({
+        "RF Weight": rf_weight,
+        "XGBoost Weight": xgb_weight,
+        "Validation Accuracy (%)": round(accuracy * 100, 2),
+        "Validation ROC-AUC": round(auc, 4)
+    })
+
+
+# Select the weights using validation ROC-AUC
+weight_results_df = pd.DataFrame(weight_results)
+
+print("\nVALIDATION WEIGHT COMPARISON")
+print(weight_results_df.to_string(index=False))
+
+best_index = weight_results_df["Validation ROC-AUC"].idxmax()
+
+best_rf_weight = weight_results_df.loc[
+    best_index, "RF Weight"
+]
+
+best_xgb_weight = weight_results_df.loc[
+    best_index, "XGBoost Weight"
+]
+
+print("\nSelected Random Forest weight:", best_rf_weight)
+print("Selected XGBoost weight:", best_xgb_weight)
+
+
+# ==========================================
+# 10. FINAL TEST EVALUATION
+# ==========================================
+
+rf_test_prob = rf_model.predict_proba(X_test)[:, 1]
+xgb_test_prob = xgb_model.predict_proba(X_test)[:, 1]
+
+final_probabilities = (
+    best_rf_weight * rf_test_prob
+    + best_xgb_weight * xgb_test_prob
+)
+
+final_predictions = (
+    final_probabilities >= 0.5
+).astype(int)
+
+accuracy = accuracy_score(y_test, final_predictions)
+auc = roc_auc_score(y_test, final_probabilities)
+
+print("\n" + "=" * 45)
+print("WEIGHTED ENSEMBLE TEST RESULTS")
+print("=" * 45)
+
+print(f"Accuracy: {accuracy * 100:.2f}%")
+print(f"ROC-AUC: {auc:.4f}")
+
+print("\nClassification Report:")
+
+print(
+    classification_report(
+        y_test,
+        final_predictions,
+        labels=[0, 1],
+        target_names=["Rejected", "Approved"],
+        zero_division=0
+    )
+)
+
+print("Confusion Matrix:")
+
+print(
+    confusion_matrix(
+        y_test,
+        final_predictions,
+        labels=[0, 1]
+    )
+)
+
+
+# ==========================================
+# 11. SAVE RESULTS
+# ==========================================
+
+weight_results_df.to_csv(
+    "weight_selection_results.csv",
+    index=False
+)
+
+final_results = pd.DataFrame([{
+    "Model": "Validation-Selected Weighted Ensemble",
+    "Random Forest Weight": best_rf_weight,
+    "XGBoost Weight": best_xgb_weight,
+    "Accuracy (%)": round(accuracy * 100, 2),
+    "ROC-AUC": round(auc, 4)
+}])
+
+final_results.to_csv(
+    "weighted_ensemble_results.csv",
+    index=False
+)
+
+print("\nSaved:")
+print("weight_selection_results.csv")
+print("weighted_ensemble_results.csv")
+
+
+========================================
+FILE: controlled_comparison.py
+========================================
+import pandas as pd
+import numpy as np
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, roc_auc_score, recall_score
+
+from xgboost import XGBClassifier
+from imblearn.over_sampling import SMOTENC
+
+RANDOM_STATE = 42
+DATA_PATH = "dataset/train_u6lujuX_CVtuZ9i.csv"
+
+
+def add_features(data):
+    data = data.copy()
+
+    data["TotalIncome"] = (
+        data["ApplicantIncome"] + data["CoapplicantIncome"]
+    )
+
+    data["LoanToIncomeRatio"] = (
+        data["LoanAmount"] / data["TotalIncome"].replace(0, np.nan)
+    )
+
+    dependents = data["Dependents"].replace("3+", "3")
+    dependents = pd.to_numeric(dependents, errors="coerce")
+
+    data["IncomePerDependent"] = (
+        data["TotalIncome"] / (dependents + 1)
+    )
+
+    data["LoanBurdenCategory"] = pd.cut(
+        data["LoanToIncomeRatio"],
+        bins=[-np.inf, 0.2, 0.5, np.inf],
+        labels=["Low", "Medium", "High"]
+    )
+
+    return data
+
+
+def build_preprocessor(categorical, numerical):
+    categorical_pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("encoder", OneHotEncoder(handle_unknown="ignore"))
+    ])
+
+    numerical_pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median"))
+    ])
+
+    return ColumnTransformer([
+        ("cat", categorical_pipeline, categorical),
+        ("num", numerical_pipeline, numerical)
+    ])
+
+
+def evaluate(name, y_true, probabilities):
+    predictions = (probabilities >= 0.5).astype(int)
+
+    accuracy = accuracy_score(y_true, predictions)
+    auc = roc_auc_score(y_true, probabilities)
+    rejected_recall = recall_score(
+        y_true, predictions, pos_label=0, zero_division=0
+    )
+
+    return {
+        "Experiment": name,
+        "Accuracy": round(accuracy * 100, 2),
+        "ROC_AUC": round(auc, 4),
+        "Rejected_Recall": round(rejected_recall * 100, 2)
+    }
+
+
+def main():
+    data = pd.read_csv(DATA_PATH)
+    data = data.drop(columns=["Loan_ID"], errors="ignore")
+    data = data.dropna(subset=["Loan_Status"])
+
+    y = data["Loan_Status"].map({"N": 0, "Y": 1})
+
+    # Split the original records before feature engineering.
+    X = data.drop(columns=["Loan_Status"])
+
+    X_train, X_temp, y_train, y_temp = train_test_split(
+        X, y,
+        test_size=0.4,
+        random_state=RANDOM_STATE,
+        stratify=y
+    )
+
+    X_val, X_test, y_val, y_test = train_test_split(
+        X_temp, y_temp,
+        test_size=0.5,
+        random_state=RANDOM_STATE,
+        stratify=y_temp
+    )
+
+    # Add features consistently to all splits.
+    X_train = add_features(X_train)
+    X_val = add_features(X_val)
+    X_test = add_features(X_test)
+
+    categorical = [
+        "Gender", "Married", "Dependents", "Education",
+        "Self_Employed", "Property_Area", "LoanBurdenCategory"
+    ]
+
+    numerical = [
+        "ApplicantIncome", "CoapplicantIncome", "LoanAmount",
+        "Loan_Amount_Term", "Credit_History", "TotalIncome",
+        "LoanToIncomeRatio", "IncomePerDependent"
+    ]
+
+    # Convert categorical values to strings for consistent encoding.
+    for frame in [X_train, X_val, X_test]:
+        frame["Dependents"] = (
+            frame["Dependents"].replace("3+", "3")
+        )
+
+    preprocessor = build_preprocessor(categorical, numerical)
+
+    rf = RandomForestClassifier(
+        n_estimators=100,
+        random_state=RANDOM_STATE,
+        class_weight=None
+    )
+
+    xgb = XGBClassifier(
+        n_estimators=100,
+        max_depth=4,
+        learning_rate=0.1,
+        random_state=RANDOM_STATE,
+        eval_metric="logloss",
+        n_jobs=1
+    )
+
+    results = []
+
+    # Experiment 1: Original features, Random Forest.
+    original_cat = categorical[:-1]
+    original_num = numerical[:5]
+
+    baseline_preprocessor = build_preprocessor(original_cat, original_num)
+
+    baseline_rf = Pipeline([
+        ("preprocessor", baseline_preprocessor),
+        ("model", rf)
+    ])
+    baseline_rf.fit(X_train, y_train)
+
+    baseline_probs = baseline_rf.predict_proba(
+        X_test[original_cat + original_num]
+    )[:, 1]
+
+    results.append(evaluate(
+        "Baseline Random Forest",
+        y_test,
+        baseline_probs
+    ))
+
+    # Experiment 2: Feature-engineered Random Forest.
+    feature_rf = Pipeline([
+        ("preprocessor", preprocessor),
+        ("model", RandomForestClassifier(
+            n_estimators=100, random_state=RANDOM_STATE
+        ))
+    ])
+    feature_rf.fit(X_train, y_train)
+
+    feature_probs = feature_rf.predict_proba(X_test)[:, 1]
+
+    results.append(evaluate(
+        "Feature Engineering",
+        y_test,
+        feature_probs
+    ))
+
+    # Experiment 3: Feature engineering + SMOTENC augmentation.
+    # Fit imputers on training data only before resampling.
+       # Experiment 3: Feature Engineering + SMOTENC
+
+    # Start with original training features to avoid inconsistent
+    # synthetic values for engineered features.
+    original_cat = categorical[:-1]
+    original_num = numerical[:5]
+
+    cat_imputer = SimpleImputer(strategy="most_frequent")
+    num_imputer = SimpleImputer(strategy="median")
+
+    X_train_smote = X_train[original_cat + original_num].copy()
+    X_test_original = X_test[original_cat + original_num].copy()
+
+    X_train_smote[original_cat] = cat_imputer.fit_transform(
+        X_train_smote[original_cat]
+    )
+    X_train_smote[original_num] = num_imputer.fit_transform(
+        X_train_smote[original_num]
+    )
+
+    X_test_original[original_cat] = cat_imputer.transform(
+        X_test_original[original_cat]
+    )
+    X_test_original[original_num] = num_imputer.transform(
+        X_test_original[original_num]
+    )
+
+    X_train_smote["Dependents"] = (
+        X_train_smote["Dependents"].replace("3+", "3").astype(str)
+    )
+    X_test_original["Dependents"] = (
+        X_test_original["Dependents"].replace("3+", "3").astype(str)
+    )
+
+    categorical_indices = [
+        X_train_smote.columns.get_loc(col) for col in original_cat
+    ]
+
+    smote = SMOTENC(
+        categorical_features=categorical_indices,
+        random_state=RANDOM_STATE,
+        k_neighbors=3
+    )
+
+    X_resampled, y_resampled = smote.fit_resample(
+        X_train_smote, y_train
+    )
+
+    # Recalculate engineered features after resampling.
+    X_resampled = add_features(X_resampled)
+    X_test_engineered = add_features(X_test_original)
+
+    augmented_rf = Pipeline([
+        ("preprocessor", build_preprocessor(categorical, numerical)),
+        ("model", RandomForestClassifier(
+            n_estimators=100,
+            random_state=RANDOM_STATE
+        ))
+    ])
+
+    augmented_rf.fit(X_resampled, y_resampled)
+
+    augmented_probs = augmented_rf.predict_proba(
+        X_test_engineered
+    )[:, 1]
+
+    results.append(evaluate(
+        "Feature Engineering + SMOTENC",
+        y_test,
+        augmented_probs
+    ))
+
+
+    # Experiment 4: Weighted RF + XGBoost ensemble.
+    rf_model = Pipeline([
+        ("preprocessor", preprocessor),
+        ("model", RandomForestClassifier(
+            n_estimators=100, random_state=RANDOM_STATE
+        ))
+    ])
+
+    xgb_model = Pipeline([
+        ("preprocessor", preprocessor),
+        ("model", XGBClassifier(
+            n_estimators=100,
+            max_depth=4,
+            learning_rate=0.1,
+            random_state=RANDOM_STATE,
+            eval_metric="logloss",
+            n_jobs=1
+        ))
+    ])
+
+    rf_model.fit(X_train, y_train)
+    xgb_model.fit(X_train, y_train)
+
+    rf_val_probs = rf_model.predict_proba(X_val)[:, 1]
+    xgb_val_probs = xgb_model.predict_proba(X_val)[:, 1]
+
+    best_weight = None
+    best_auc = -1
+
+    for weight in [0.3, 0.4, 0.5, 0.6, 0.7]:
+        combined_val = (
+            weight * rf_val_probs +
+            (1 - weight) * xgb_val_probs
+        )
+
+        auc = roc_auc_score(y_val, combined_val)
+
+        if auc > best_auc:
+            best_auc = auc
+            best_weight = weight
+
+    rf_test_probs = rf_model.predict_proba(X_test)[:, 1]
+    xgb_test_probs = xgb_model.predict_proba(X_test)[:, 1]
+
+    weighted_probs = (
+        best_weight * rf_test_probs +
+        (1 - best_weight) * xgb_test_probs
+    )
+
+    results.append(evaluate(
+        f"Weighted Ensemble (RF={best_weight:.1f})",
+        y_test,
+        weighted_probs
+    ))
+
+    results_df = pd.DataFrame(results)
+    results_df.to_csv("controlled_comparison_results.csv", index=False)
+
+    print("\nTrain records:", len(X_train))
+    print("Validation records:", len(X_val))
+    print("Test records:", len(X_test))
+    print("\nControlled Comparison Results:")
+    print(results_df.to_string(index=False))
+    print("\nSaved results to controlled_comparison_results.csv")
+
+
+if __name__ == "__main__":
+    main()
+
+
+========================================
+FILE: preprocess.py
+========================================
+import pandas as pd
+from sklearn.preprocessing import LabelEncoder
+
+# Load the dataset
+data = pd.read_csv("dataset/train_u6lujuX_CVtuZ9i.csv")
+
+# Remove Loan_ID because it does not help predict loan approval
+data = data.drop("Loan_ID", axis=1)
+
+# Fill missing categorical values with the most common value
+categorical_columns = [
+    "Gender",
+    "Married",
+    "Dependents",
+    "Self_Employed"
+]
+
+for column in categorical_columns:
+    data[column] = data[column].fillna(data[column].mode()[0])
+
+# Fill missing numerical values with the median
+numerical_columns = [
+    "LoanAmount",
+    "Loan_Amount_Term",
+    "Credit_History"
+]
+
+for column in numerical_columns:
+    data[column] = data[column].fillna(data[column].median())
+
+# Convert categorical columns into numbers
+encoder = LabelEncoder()
+
+for column in categorical_columns + ["Education", "Property_Area"]:
+    data[column] = encoder.fit_transform(data[column])
+
+# Convert target variable: Y = 1, N = 0
+data["Loan_Status"] = data["Loan_Status"].map({"Y": 1, "N": 0})
+
+# Display the processed data
+print("Processed Dataset:")
+print(data.head())
+
+print("\nMissing values after preprocessing:")
+print(data.isnull().sum())
+
+
+========================================
+FILE: train_model.py
+========================================
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.metrics import accuracy_score, roc_auc_score, classification_report
+from xgboost import XGBClassifier
+
+# 1. LOAD DATA
+data = pd.read_csv("dataset/train_u6lujuX_CVtuZ9i.csv")
+
+# 2. REMOVE ID
+data = data.drop("Loan_ID", axis=1)
+
+# 3. HANDLE MISSING VALUES
+cat = ["Gender", "Married", "Dependents", "Self_Employed"]
+num = ["LoanAmount", "Loan_Amount_Term", "Credit_History"]
+
+for c in cat:
+    data[c] = data[c].fillna(data[c].mode()[0])
+
+for c in num:
+    data[c] = data[c].fillna(data[c].median())
+
+# 4. FEATURE ENGINEERING
+data["TotalIncome"] = data["ApplicantIncome"] + data["CoapplicantIncome"]
+data["LoanToIncomeRatio"] = data["LoanAmount"] / (data["TotalIncome"] + 1)
+data["IncomePerDependent"] = data["TotalIncome"] / (
+    data["Dependents"].replace("3+", "3").astype(int) + 1
+)
+data["LoanBurdenCategory"] = pd.cut(
+    data["LoanToIncomeRatio"],
+    bins=[-1, 0.2, 0.4, 0.6, 10],
+    labels=[0, 1, 2, 3]
+).astype(int)
+
+# 5. ENCODE
+columns = cat + ["Education", "Property_Area"]
+
+encoders = {}
+
+for c in columns:
+    encoders[c] = LabelEncoder()
+    data[c] = encoders[c].fit_transform(data[c])
+
+# 6. TARGET
+data["Loan_Status"] = data["Loan_Status"].map({"Y": 1, "N": 0})
+
+X = data.drop("Loan_Status", axis=1)
+y = data["Loan_Status"]
+
+# 7. SPLIT
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+# 8. RANDOM FOREST
+rf = RandomForestClassifier(
+    n_estimators=300,
+    max_depth=8,
+    min_samples_split=4,
+    min_samples_leaf=2,
+    max_features="sqrt",
+    random_state=42
+)
+
+# 9. XGBOOST
+xgb = XGBClassifier(
+    n_estimators=300,
+    max_depth=3,
+    learning_rate=0.05,
+    subsample=0.8,
+    colsample_bytree=0.8,
+    random_state=42,
+    eval_metric="logloss"
+)
+
+# 10. ENSEMBLE
+ensemble = VotingClassifier(
+    estimators=[("rf", rf), ("xgb", xgb)],
+    voting="soft"
+)
+
+# 11. TRAIN
+rf.fit(X_train, y_train)
+xgb.fit(X_train, y_train)
+ensemble.fit(X_train, y_train)
+
+# 12. PREDICTIONS
+models = {
+    "Random Forest": rf,
+    "XGBoost": xgb,
+    "Soft Voting": ensemble
+}
+
+print("\n==============================")
+print("MODEL PERFORMANCE")
+print("==============================")
+
+for name, model in models.items():
+    pred = model.predict(X_test)
+    prob = model.predict_proba(X_test)[:, 1]
+
+    print(f"\n{name}")
+    print(f"Accuracy: {accuracy_score(y_test, pred) * 100:.2f}%")
+    print(f"ROC-AUC: {roc_auc_score(y_test, prob):.4f}")
+
+print("\nClassification Report:")
+print(classification_report(
+    y_test,
+    ensemble.predict(X_test),
+    target_names=["Rejected", "Approved"]
+))
+
+
+========================================
+FILE: app.py
+========================================
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import shap
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix
+)
+from xgboost import XGBClassifier
+
+
+# ==========================================
+# PAGE CONFIGURATION
+# ==========================================
+
+st.set_page_config(
+    page_title="LendWise | Loan Intelligence",
+    page_icon="ðŸ’Ž",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+
+# ==========================================
+# PREMIUM CSS DESIGN
+# ==========================================
+
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background: linear-gradient(
+            135deg,
+            #0B1020,
+            #11182B,
+            #1A1533
+        );
+        color: #F8FAFC;
+    }
+
+    [data-testid="stSidebar"] {
+        background-color: #090E1B;
+        border-right: 1px solid #29334D;
+    }
+
+    .hero {
+        padding: 35px;
+        border-radius: 22px;
+        background: linear-gradient(
+            120deg,
+            #202B4A,
+            #34245F,
+            #492766
+        );
+        border: 1px solid #50437C;
+        margin-bottom: 25px;
+    }
+
+    .hero-label {
+        color: #C4B5FD;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 3px;
+    }
+
+    .hero h1 {
+        color: #FFFFFF;
+        font-size: 36px;
+        font-weight: 800;
+        margin: 12px 0;
+    }
+
+    .hero p {
+        color: #D1D5DB;
+        font-size: 15px;
+        line-height: 1.8;
+    }
+
+    .metric-card {
+        background: #151D32;
+        border: 1px solid #293550;
+        border-radius: 17px;
+        padding: 24px;
+        min-height: 120px;
+        margin-bottom: 12px;
+    }
+
+    .metric-label {
+        color: #9CA3AF;
+        font-size: 12px;
+        margin-bottom: 12px;
+        letter-spacing: 1px;
+    }
+
+    .metric-value {
+        color: #C4B5FD;
+        font-size: 28px;
+        font-weight: 800;
+    }
+
+    .info-card {
+        background: #151D32;
+        border: 1px solid #293550;
+        border-radius: 16px;
+        padding: 22px;
+        margin-bottom: 15px;
+    }
+
+    .info-card h3 {
+        color: #C4B5FD;
+        font-size: 18px;
+    }
+
+    .info-card p {
+        color: #CBD5E1;
+        line-height: 1.7;
+        font-size: 14px;
+    }
+
+    .stButton > button,
+    .stFormSubmitButton > button {
+        background: linear-gradient(
+            90deg,
+            #7C3AED,
+            #6366F1
+        );
+        color: white;
+        border: none;
+        border-radius: 10px;
+        padding: 12px 20px;
+        font-weight: 700;
+    }
+
+    div[data-testid="stForm"] {
+        background: #121A2E;
+        border: 1px solid #293550;
+        border-radius: 18px;
+        padding: 22px;
+    }
+
+    h1, h2, h3 {
+        color: #F8FAFC;
+    }
+
+    footer {
+        visibility: hidden;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
+
+# ==========================================
+# FILE PATHS
+# ==========================================
+
+DATA_PATH = "dataset/train_u6lujuX_CVtuZ9i.csv"
+
+IMPORTANCE_PATH = "feature_importance_results.csv"
+
+# ==========================================
+# LOAD DATASET
+# ==========================================
+
+@st.cache_data
+def load_data():
+
+    df = pd.read_csv(DATA_PATH)
+
+    df = df.drop(
+        columns=["Loan_ID"],
+        errors="ignore"
+    )
+
+    df = df.dropna(
+        subset=["Loan_Status"]
+    )
+
+    return df
+
+# ==========================================
+# FEATURE ENGINEERING
+# ==========================================
+
+def add_features(df):
+
+    df = df.copy()
+
+    df["TotalIncome"] = (
+        pd.to_numeric(
+            df["ApplicantIncome"],
+            errors="coerce"
+        ).fillna(0)
+        +
+        pd.to_numeric(
+            df["CoapplicantIncome"],
+            errors="coerce"
+        ).fillna(0)
+    )
+
+    df["LoanToIncomeRatio"] = (
+        pd.to_numeric(
+            df["LoanAmount"],
+            errors="coerce"
+        )
+        /
+        df["TotalIncome"].replace(0, np.nan)
+    )
+
+    dependents = pd.to_numeric(
+        df["Dependents"].replace("3+", "3"),
+        errors="coerce"
+    )
+
+    df["IncomePerDependent"] = (
+        df["TotalIncome"] / (dependents + 1)
+    )
+
+    df["LoanBurdenCategory"] = pd.cut(
+        df["LoanToIncomeRatio"],
+        bins=[-np.inf, 0.2, 0.5, np.inf],
+        labels=["Low", "Medium", "High"]
+    ).astype("object")
+
+    df["Dependents"] = (
+        df["Dependents"].replace("3+", "3")
+    )
+
+    return df
+
+
+# ==========================================
+# PREPROCESSING
+# ==========================================
+
+def build_preprocessor():
+
+    categorical_columns = [
+        "Gender",
+        "Married",
+        "Dependents",
+        "Education",
+        "Self_Employed",
+        "Property_Area",
+        "LoanBurdenCategory"
+    ]
+
+    numerical_columns = [
+        "ApplicantIncome",
+        "CoapplicantIncome",
+        "LoanAmount",
+        "Loan_Amount_Term",
+        "Credit_History",
+        "TotalIncome",
+        "LoanToIncomeRatio",
+        "IncomePerDependent"
+    ]
+
+    categorical_pipeline = Pipeline(
+        steps=[
+            (
+                "imputer",
+                SimpleImputer(
+                    strategy="most_frequent"
+                )
+            ),
+            (
+                "encoder",
+                OneHotEncoder(
+                    handle_unknown="ignore"
+                )
+            )
+        ]
+    )
+
+    numerical_pipeline = Pipeline(
+        steps=[
+            (
+                "imputer",
+                SimpleImputer(
+                    strategy="median"
+                )
+            )
+        ]
+    )
+
+    preprocessor = ColumnTransformer(
+        transformers=[
+            (
+                "categorical",
+                categorical_pipeline,
+                categorical_columns
+            ),
+            (
+                "numerical",
+                numerical_pipeline,
+                numerical_columns
+            )
+        ]
+    )
+
+    return preprocessor
+
+
+# ==========================================
+# TRAIN MACHINE LEARNING MODELS
+# ==========================================
+
+@st.cache_resource
+def train_models():
+
+    df = load_data()
+
+    X = df.drop(columns=["Loan_Status"])
+
+    y = df["Loan_Status"].map({
+        "N": 0,
+        "Y": 1
+    })
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.2,
+        random_state=42,
+        stratify=y
+    )
+
+    X_train = add_features(X_train)
+    X_test = add_features(X_test)
+
+    rf_model = Pipeline(
+        steps=[
+            (
+                "preprocessor",
+                build_preprocessor()
+            ),
+            (
+                "model",
+                RandomForestClassifier(
+                    n_estimators=100,
+                    random_state=42
+                )
+            )
+        ]
+    )
+
+    xgb_model = Pipeline(
+        steps=[
+            (
+                "preprocessor",
+                build_preprocessor()
+            ),
+            (
+                "model",
+                XGBClassifier(
+                    n_estimators=100,
+                    max_depth=4,
+                    learning_rate=0.1,
+                    random_state=42,
+                    eval_metric="logloss",
+                    n_jobs=1
+                )
+            )
+        ]
+    )
+
+    ensemble_model = VotingClassifier(
+        estimators=[
+            ("random_forest", rf_model),
+            ("xgboost", xgb_model)
+        ],
+        voting="soft"
+    )
+
+    # Train all three models
+    rf_model.fit(X_train, y_train)
+    xgb_model.fit(X_train, y_train)
+    ensemble_model.fit(X_train, y_train)
+
+    models = {
+        "Random Forest": rf_model,
+        "XGBoost": xgb_model,
+        "Soft-Voting Ensemble": ensemble_model
+    }
+
+    results = {}
+
+    # Evaluate each model
+    for model_name, model in models.items():
+
+        y_pred = model.predict(X_test)
+        y_prob = model.predict_proba(X_test)[:, 1]
+
+        results[model_name] = {
+            "Accuracy": accuracy_score(y_test, y_pred),
+            "Precision": precision_score(
+                y_test,
+                y_pred,
+                zero_division=0
+            ),
+            "Recall": recall_score(
+                y_test,
+                y_pred,
+                zero_division=0
+            ),
+            "F1-score": f1_score(
+                y_test,
+                y_pred,
+                zero_division=0
+            ),
+            "ROC-AUC": roc_auc_score(y_test, y_prob),
+            "Confusion Matrix": confusion_matrix(
+                y_test,
+                y_pred,
+                labels=[0, 1]
+            )
+        }
+
+    return (
+        rf_model,
+        xgb_model,
+        ensemble_model,
+        results,
+        X_test,
+        y_test
+    )
+
+# ==========================================
+# HTML COMPONENTS
+# ==========================================
+
+def metric_card(label, value):
+
+    st.html(
+        f"""
+        <div class="metric-card">
+            <div class="metric-label">{label}</div>
+            <div class="metric-value">{value}</div>
+        </div>
+        """
+    )
+
+
+def hero(label, title, description):
+
+    st.html(
+        f"""
+        <div class="hero">
+            <div class="hero-label">{label}</div>
+            <h1>{title}</h1>
+            <p>{description}</p>
+        </div>
+        """
+    )
+
+
+# ==========================================
+# SIDEBAR
+# ==========================================
+
+with st.sidebar:
+
+    st.html(
+        """
+        <div style="padding: 20px 0;">
+            <div style="
+                color: #A78BFA;
+                font-size: 12px;
+                letter-spacing: 3px;
+                font-weight: 800;
+            ">
+                LENDWISE
+            </div>
+
+            <div style="
+                font-size: 23px;
+                font-weight: 800;
+                margin-top: 10px;
+                color: #F8FAFC;
+            ">
+                Loan Intelligence
+            </div>
+
+            <div style="
+                color: #9CA3AF;
+                font-size: 11px;
+                margin-top: 8px;
+            ">
+                MACHINE LEARNING DASHBOARD
+            </div>
+        </div>
+        """
+    )
+
+    page = st.radio(
+        "NAVIGATION",
+        [
+            "Overview",
+            "Loan Prediction",
+            "Model Comparison",
+            "Feature Importance"
+        ]
+    )
+
+    st.markdown("---")
+
+    st.caption("Loan Approval ML Project")
+
+
+# ==========================================
+# LOAD MODELS
+# ==========================================
+
+try:
+
+    (
+        rf_model,
+        xgb_model,
+        ensemble_model,
+        model_results,
+        X_test,
+        y_test
+    ) = train_models()
+
+    data = load_data()
+
+except Exception as error:
+
+    st.error(f"Unable to load the dashboard: {error}")
+
+    st.info(
+        "Check that the dataset exists at "
+        "dataset/train_u6lujuX_CVtuZ9i.csv "
+        "and install the required packages."
+    )
+
+    st.stop()
+
+
+# ==========================================
+# OVERVIEW PAGE
+# ==========================================
+
+if page == "Overview":
+
+    hero(
+        "INTELLIGENT CREDIT ANALYTICS",
+        "Loan Approval Intelligence",
+        "Explore machine learning predictions, compare "
+        "classification models, and examine features "
+        "associated with loan approval."
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        metric_card(
+            "DATASET RECORDS",
+            f"{len(data):,}"
+        )
+
+    with col2:
+        metric_card(
+            "INPUT FEATURES",
+            str(len(data.columns) - 1)
+        )
+
+    with col3:
+        metric_card(
+            "ENSEMBLE ACCURACY",
+            f'{model_results["Soft-Voting Ensemble"]["Accuracy"] * 100:.2f}%'
+        )
+
+    st.markdown("## Project Modules")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        st.html(
+            """
+            <div class="info-card">
+                <h3>01 Â· Loan Prediction</h3>
+                <p>
+                    Enter applicant details and generate
+                    a model-based prediction.
+                </p>
+            </div>
+
+            <div class="info-card">
+                <h3>02 Â· Model Comparison</h3>
+                <p>
+                    Compare Random Forest, XGBoost,
+                    and the soft-voting ensemble.
+                </p>
+            </div>
+            """
+        )
+
+    with col2:
+
+        st.html(
+            """
+            <div class="info-card">
+                <h3>03 Â· Feature Engineering</h3>
+                <p>
+                    Explore derived income and loan-burden
+                    features used by the models.
+                </p>
+            </div>
+
+            <div class="info-card">
+                <h3>04 Â· Feature Importance</h3>
+                <p>
+                    Review previously calculated
+                    feature-importance results.
+                </p>
+            </div>
+            """
+        )
+
+    st.markdown("## Dataset Preview")
+
+    st.dataframe(
+    data,
+    use_container_width=True,
+    hide_index=True,
+    height=400
+)
+
+    st.warning(
+        "Educational prototype only. Do not use these "
+        "predictions to make actual lending decisions."
+    )
+
+
+# ==========================================
+# LOAN PREDICTION PAGE
+# ==========================================
+
+elif page == "Loan Prediction":
+
+    hero(
+        "PREDICTIVE ANALYTICS",
+        "Loan Application",
+        "Enter applicant details to generate a model prediction."
+    )
+
+    with st.form("loan_prediction_form"):
+
+        st.subheader("Applicant Information")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            gender = st.selectbox(
+                "Gender",
+                ["Male", "Female"]
+            )
+
+            married = st.selectbox(
+                "Married",
+                ["Yes", "No"]
+            )
+
+            dependents = st.selectbox(
+                "Dependents",
+                ["0", "1", "2", "3+"]
+            )
+
+            education = st.selectbox(
+                "Education",
+                ["Graduate", "Not Graduate"]
+            )
+
+            self_employed = st.selectbox(
+                "Self Employed",
+                ["No", "Yes"]
+            )
+
+            property_area = st.selectbox(
+                "Property Area",
+                ["Urban", "Semiurban", "Rural"]
+            )
+
+        with col2:
+
+            applicant_income = st.number_input(
+                "Applicant Income",
+                min_value=0,
+                value=5000
+            )
+
+            coapplicant_income = st.number_input(
+                "Co-applicant Income",
+                min_value=0,
+                value=0
+            )
+
+            loan_amount = st.number_input(
+                "Loan Amount (dataset units)",
+                min_value=0.0,
+                value=120.0
+            )
+
+            loan_term = st.number_input(
+                "Loan Term (months)",
+                min_value=1,
+                value=360
+            )
+
+            credit_history = st.selectbox(
+                "Credit History",
+                [1.0, 0.0]
+            )
+
+            selected_model = st.selectbox(
+                "Select Model",
+                [
+                    "Soft-Voting Ensemble",
+                    "Random Forest",
+                    "XGBoost"
+                ]
+            )
+
+        submitted = st.form_submit_button(
+            "Generate Prediction",
+            use_container_width=True
+        )
+
+    if submitted:
+
+        applicant = pd.DataFrame(
+            [{
+                "Gender": gender,
+                "Married": married,
+                "Dependents": dependents,
+                "Education": education,
+                "Self_Employed": self_employed,
+                "ApplicantIncome": applicant_income,
+                "CoapplicantIncome": coapplicant_income,
+                "LoanAmount": loan_amount,
+                "Loan_Amount_Term": loan_term,
+                "Credit_History": credit_history,
+                "Property_Area": property_area
+            }]
+        )
+
+        applicant = add_features(applicant)
+
+        model_lookup = {
+            "Random Forest": rf_model,
+            "XGBoost": xgb_model,
+            "Soft-Voting Ensemble": ensemble_model
+        }
+
+        prediction_model = model_lookup[selected_model]
+
+        prediction = int(
+            prediction_model.predict(applicant)[0]
+        )
+
+        probabilities = (
+            prediction_model.predict_proba(applicant)[0]
+        )
+
+        st.markdown("## Prediction Result")
+
+        if prediction == 1:
+
+            st.success("Predicted Status: APPROVED")
+
+        else:
+
+            st.error("Predicted Status: REJECTED")
+
+        metric_card(
+            "ESTIMATED APPROVAL PROBABILITY",
+            f"{probabilities[1] * 100:.2f}%"
+        )
+
+        st.caption(
+            "This is a model estimate, not a guarantee of approval."
+        )
+
+
+# ==========================================
+# MODEL COMPARISON PAGE
+# ==========================================
+
+elif page == "Model Comparison":
+
+    hero(
+        "MODEL EVALUATION",
+        "Performance Comparison",
+        "Compare Random Forest, XGBoost, and Soft-Voting Ensemble "
+        "using multiple evaluation metrics."
+    )
+
+    # ------------------------------------------
+    # PREPARE MODEL RESULTS
+    # ------------------------------------------
+
+    comparison_data = []
+
+    for model_name, metrics in model_results.items():
+
+        comparison_data.append({
+            "Model": model_name,
+            "Accuracy": metrics["Accuracy"],
+            "Precision": metrics["Precision"],
+            "Recall": metrics["Recall"],
+            "F1-score": metrics["F1-score"],
+            "ROC-AUC": metrics["ROC-AUC"]
+        })
+
+    comparison = pd.DataFrame(comparison_data)
+
+    metric_columns = [
+        "Accuracy",
+        "Precision",
+        "Recall",
+        "F1-score",
+        "ROC-AUC"
+    ]
+
+    # ------------------------------------------
+    # MODEL PERFORMANCE TABLE
+    # ------------------------------------------
+
+    st.subheader("Model Performance Metrics")
+
+    display_comparison = comparison.copy()
+
+    for column in metric_columns:
+        display_comparison[column] = (
+            display_comparison[column] * 100
+        ).round(2).astype(str) + "%"
+
+    st.dataframe(
+        display_comparison,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # ------------------------------------------
+    # BEST MODEL BY ACCURACY
+    # ------------------------------------------
+
+    best_model = comparison.loc[
+        comparison["Accuracy"].idxmax()
+    ]
+
+    st.markdown("### Best Model by Accuracy")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        metric_card(
+            "BEST MODEL",
+            best_model["Model"]
+        )
+
+    with col2:
+        metric_card(
+            "ACCURACY",
+            f'{best_model["Accuracy"] * 100:.2f}%'
+        )
+
+    with col3:
+        metric_card(
+            "ROC-AUC",
+            f'{best_model["ROC-AUC"] * 100:.2f}%'
+        )
+
+    # ------------------------------------------
+    # INTERACTIVE METRIC COMPARISON
+    # ------------------------------------------
+
+    st.markdown("### Compare Evaluation Metrics")
+
+    selected_metrics = st.multiselect(
+        "Select metrics to compare",
+        metric_columns,
+        default=[
+            "Accuracy",
+            "Precision",
+            "Recall",
+            "F1-score",
+            "ROC-AUC"
+        ]
+    )
+
+    if selected_metrics:
+
+        chart_data = comparison.melt(
+            id_vars="Model",
+            value_vars=selected_metrics,
+            var_name="Metric",
+            value_name="Score"
+        )
+
+        chart_data["Score (%)"] = chart_data["Score"] * 100
+
+        fig = px.bar(
+            chart_data,
+            x="Model",
+            y="Score (%)",
+            color="Metric",
+            barmode="group",
+            text="Score (%)",
+            color_discrete_sequence=[
+                "#8B5CF6",
+                "#6366F1",
+                "#22D3EE",
+                "#F59E0B",
+                "#EC4899"
+            ],
+            template="plotly_dark",
+            title="Model Performance Comparison"
+        )
+
+        fig.update_layout(
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            yaxis_range=[0, 105],
+            yaxis_title="Score (%)",
+            xaxis_title="Model",
+            legend_title="Metric"
+        )
+
+        fig.update_traces(
+            texttemplate="%{text:.2f}%",
+            textposition="outside"
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True
+        )
+
+    else:
+        st.info("Select at least one metric to display the chart.")
+
+    # ------------------------------------------
+    # CONFUSION MATRIX
+    # ------------------------------------------
+
+    st.markdown("### Confusion Matrix")
+
+    selected_confusion_model = st.selectbox(
+        "Choose a model",
+        list(model_results.keys()),
+        key="confusion_matrix_model"
+    )
+
+    cm = model_results[
+        selected_confusion_model
+    ]["Confusion Matrix"]
+
+    confusion_df = pd.DataFrame(
+        cm,
+        index=["Actual Rejected", "Actual Approved"],
+        columns=["Predicted Rejected", "Predicted Approved"]
+    )
+
+    fig_cm = px.imshow(
+        confusion_df,
+        text_auto=True,
+        aspect="auto",
+        color_continuous_scale="Purples",
+        labels={
+            "x": "Predicted Class",
+            "y": "Actual Class",
+            "color": "Number of Applications"
+        },
+        title=f"Confusion Matrix â€” {selected_confusion_model}"
+    )
+
+    fig_cm.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        template="plotly_dark"
+    )
+
+    st.plotly_chart(
+        fig_cm,
+        use_container_width=True
+    )
+
+    # ------------------------------------------
+    # EXPLANATION OF METRICS
+    # ------------------------------------------
+
+    st.markdown("### Understanding the Metrics")
+
+    st.markdown(
+        """
+        - **Accuracy:** Percentage of all predictions that are correct.
+        - **Precision:** Of the applications predicted as approved,
+          the percentage that were actually approved.
+        - **Recall:** Of the actually approved applications,
+          the percentage correctly identified as approved.
+        - **F1-score:** Harmonic mean of precision and recall.
+        - **ROC-AUC:** Measures how well the model distinguishes
+          approved applications from rejected applications.
+        """
+    )
+
+    st.warning(
+        "These metrics are calculated on one 80/20 train-test split. "
+        "They do not establish real-world reliability or fairness. "
+        "This project is an educational prototype, not a real lending tool."
+    )
+
+# # ==========================================
+# FEATURE IMPORTANCE PAGE
+# ==========================================
+
+elif page == "Feature Importance":
+
+    hero(
+        "MODEL INTERPRETATION",
+        "Feature Importance",
+        "Explore feature importance scores as percentages "
+        "and rankings."
+    )
+
+    try:
+
+        importance = pd.read_csv(IMPORTANCE_PATH)
+
+        required_columns = {
+            "Original_Feature",
+            "Importance"
+        }
+
+        if required_columns.issubset(importance.columns):
+
+            importance["Importance"] = pd.to_numeric(
+                importance["Importance"],
+                errors="coerce"
+            )
+
+            importance = importance.dropna(
+                subset=["Importance"]
+            ).copy()
+
+            # Remove negative values before calculating percentages
+            importance["Importance"] = (
+                importance["Importance"].clip(lower=0)
+            )
+
+            if importance.empty:
+                st.warning("No valid importance values were found.")
+
+            else:
+
+                # Calculate percentage share
+                total_importance = importance["Importance"].sum()
+
+                if total_importance > 0:
+
+                    importance["Importance (%)"] = (
+                        importance["Importance"] / total_importance
+                    ) * 100
+
+                else:
+
+                    importance["Importance (%)"] = 0.0
+
+                # Rank features from highest to lowest
+                importance["Rank"] = (
+                    importance["Importance"]
+                    .rank(method="dense", ascending=False)
+                    .astype(int)
+                )
+
+                # Sort the table by rank
+                ranked_importance = importance.sort_values(
+                    ["Rank", "Original_Feature"]
+                ).reset_index(drop=True)
+
+                # Feature importance chart
+                sorted_importance = ranked_importance.sort_values(
+                    "Importance (%)",
+                    ascending=True
+                )
+
+                fig = px.bar(
+                    sorted_importance,
+                    x="Importance (%)",
+                    y="Original_Feature",
+                    orientation="h",
+                    text="Importance (%)",
+                    color="Importance (%)",
+                    color_continuous_scale=[
+                        "#312E81",
+                        "#7C3AED",
+                        "#22D3EE"
+                    ],
+                    template="plotly_dark",
+                    title="Feature Importance (%)"
+                )
+
+                fig.update_traces(
+                    texttemplate="%{text:.2f}%",
+                    textposition="outside",
+                    cliponaxis=False
+                )
+
+                fig.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    yaxis_title="Feature",
+                    xaxis_title="Importance (%)",
+                    coloraxis_showscale=False,
+                    margin=dict(r=70)
+                )
+
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True
+                )
+
+                # Ranked results table
+                st.subheader("Feature Importance Ranking")
+
+                display_importance = ranked_importance[
+                    [
+                        "Rank",
+                        "Original_Feature",
+                        "Importance (%)"
+                    ]
+                ].rename(
+                    columns={
+                        "Original_Feature": "Feature"
+                    }
+                )
+
+                st.dataframe(
+                    display_importance.style.format({
+                        "Importance (%)": "{:.2f}%"
+                    }),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.caption(
+                    "Percentages represent each feature's share of "
+                    "the total importance scores. They do not represent "
+                    "changes in loan approval probability or prove causation."
+                )
+
+        else:
+
+            st.error(
+                "CSV must contain 'Original_Feature' "
+                "and 'Importance' columns."
+            )
+
+    except FileNotFoundError:
+
+        st.warning(
+            f"{IMPORTANCE_PATH} was not found. "
+            "Run feature_importance.py first."
+        )
+
+
+# ==========================================
+# FOOTER
+# ==========================================
+
+st.markdown("---")
+
+st.html(
+    """
+    <div style="
+        text-align: center;
+        color: #9CA3AF;
+        padding: 15px;
+        font-size: 12px;
+    ">
+        LENDWISE Â· LOAN APPROVAL ML PROJECT
+        <br>
+        Educational prototype Â· Not for actual lending decisions
+    </div>
+    """
+)
+
+
+========================================
+FILE: baseline_results.csv
+========================================
+Model,Accuracy (%),ROC-AUC
+Random Forest,84.55,0.8646
+XGBoost,82.93,0.8412
+Soft Voting Ensemble,84.55,0.8557
+
+
+
+========================================
+FILE: augmentation_results.csv
+========================================
+Model,Accuracy (%),ROC-AUC
+Augmented Random Forest,80.49,0.8429
+Augmented XGBoost,78.05,0.8495
+Augmented Soft Voting Ensemble,80.49,0.8548
+
+
+
+========================================
+FILE: feature_importance_results.csv
+========================================
+Original_Feature,Importance
+Credit_History,0.21981357009338912
+ApplicantIncome,0.19874286556755016
+LoanAmount,0.1872613182719335
+CoapplicantIncome,0.1085152604853512
+Dependents,0.06365576488787908
+Property_Area,0.061946086901562565
+Loan_Amount_Term,0.04330330484979705
+Education,0.035412540020531055
+Married,0.029740868778762766
+Gender,0.02700560429533102
+Self_Employed,0.024602815847912463
+
+
+
+========================================
+FILE: feature_weighting_results.csv
+========================================
+Experiment,Accuracy,ROC_AUC,Rejected_Recall
+Ordinary Logistic Regression,86.18,0.8523,57.89
+Credit History Weight x1.5,86.18,0.8523,57.89
+
+
+
+========================================
+FILE: weighted_ensemble_results.csv
+========================================
+Model,Random Forest Weight,XGBoost Weight,Accuracy (%),ROC-AUC
+Validation-Selected Weighted Ensemble,0.7,0.3,88.62,0.8307
+
+
+
+========================================
+FILE: weight_selection_results.csv
+========================================
+RF Weight,XGBoost Weight,Validation Accuracy (%),Validation ROC-AUC
+0.5,0.5,77.24,0.7448
+0.6,0.4,77.24,0.7454
+0.7,0.3,77.24,0.7469
+0.4,0.6,78.05,0.7442
+
+
+
+========================================
+FILE: controlled_comparison_results.csv
+========================================
+Experiment,Accuracy,ROC_AUC,Rejected_Recall
+Baseline Random Forest,82.93,0.7868,51.28
+Feature Engineering,83.74,0.8564,58.97
+Feature Engineering + SMOTENC,80.49,0.8549,64.1
+Weighted Ensemble (RF=0.6),84.55,0.8462,61.54
+

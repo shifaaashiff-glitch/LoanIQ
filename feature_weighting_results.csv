@@ -1,0 +1,3 @@
+Experiment,Accuracy,ROC_AUC,Rejected_Recall
+Ordinary Logistic Regression,86.18,0.8523,57.89
+Credit History Weight x1.5,86.18,0.8523,57.89

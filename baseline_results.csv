@@ -1,0 +1,4 @@
+Model,Accuracy (%),ROC-AUC
+Random Forest,84.55,0.8646
+XGBoost,82.93,0.8412
+Soft Voting Ensemble,84.55,0.8557

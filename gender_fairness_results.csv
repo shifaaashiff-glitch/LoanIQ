@@ -1,0 +1,7 @@
+Model,Gender,Total Applicants,Predicted Approval Rate,Approved Recall,Rejected Recall
+Random Forest,Male,96,0.7291666666666666,0.8571428571428571,0.6153846153846154
+Random Forest,Female,25,0.6,0.9285714285714286,0.8181818181818182
+Random Forest,Unknown,2,1.0,1.0,0.0
+XGBoost,Male,96,0.8125,0.9571428571428572,0.5769230769230769
+XGBoost,Female,25,0.64,0.9285714285714286,0.7272727272727273
+XGBoost,Unknown,2,0.5,0.0,0.0

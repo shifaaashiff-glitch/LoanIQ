@@ -1,0 +1,5 @@
+Experiment,Accuracy,ROC_AUC,Rejected_Recall
+Baseline Random Forest,82.93,0.7868,51.28
+Feature Engineering,83.74,0.8564,58.97
+Feature Engineering + SMOTENC,80.49,0.8549,64.1
+Weighted Ensemble (RF=0.6),84.55,0.8462,61.54
